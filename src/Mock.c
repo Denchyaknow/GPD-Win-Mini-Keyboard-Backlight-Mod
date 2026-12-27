@@ -1,7 +1,6 @@
 // Simulated controller. No real device, power event or installer access.
-#define main service_entry
+#define MINIGLOW_TEST
 #include "MiniGlow.c"
-#undef main
 #include <assert.h>
 #include <stddef.h>
 
@@ -37,6 +36,9 @@ static void power(GUID id,DWORD value){
     control(SERVICE_CONTROL_POWEREVENT,PBT_POWERSETTINGCHANGE,&message,NULL);
 }
 int main(void){
+    (void)service;
+    assert(test()==0);
+    screen=-1;lid=1;sleeping=0;
     bus=CreateMutexA(NULL,FALSE,NULL);
     wake=CreateEventA(NULL,FALSE,FALSE,NULL);
     execute=mock;

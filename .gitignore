@@ -7,3 +7,5 @@
 *.tmp
 dist/
 .zig-cache/
+build/
+*.exe

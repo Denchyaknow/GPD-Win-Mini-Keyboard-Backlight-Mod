@@ -2,22 +2,32 @@ param([string]$Zig='zig')
 $ErrorActionPreference='Stop'
 Push-Location $PSScriptRoot
 try {
-    $version=& $Zig version
-    if($version -ne '0.14.1'){throw 'Use Zig 0.14.1 for the reference build.'}
-    & $Zig cc -target x86_64-windows-gnu -std=c11 -Wall -Wextra -Werror -Os -s '-Wl,--subsystem,windows' src/MiniGlow.c -o MiniGlowService.exe -luser32 -ladvapi32
-    if($LASTEXITCODE){throw 'Compilation failed'}
-    $p=Start-Process .\MiniGlowService.exe -ArgumentList '--test' -WindowStyle Hidden -Wait -PassThru
-    if($p.ExitCode){throw "Self-test failed: $($p.ExitCode)"}
-    $mock=Join-Path $env:TEMP ("MiniGlow-test-"+[Guid]::NewGuid().ToString()+".exe")
-    try {
-        & $Zig cc -target x86_64-windows-gnu -std=c11 -Wall -Wextra -Werror -O0 -s src/Mock.c -o $mock -luser32 -ladvapi32
-        if($LASTEXITCODE){throw 'Mock build failed'}
-        & $mock
-        if($LASTEXITCODE){throw 'Mock controller test failed'}
-    } finally {if(Test-Path -LiteralPath $mock){Remove-Item -LiteralPath $mock}}
-    $hash=(Get-FileHash MiniGlowService.exe).Hash
-    Write-Host "Self-test passed. SHA-256 $hash"
-    if(!(Select-String -Path Menu.ps1 -Pattern $hash -SimpleMatch -Quiet)){
-        Write-Warning 'Build differs from the package. Review changes before updating the exeHash in Menu.ps1.'
+    if((& $Zig version) -ne '0.14.1'){throw 'Use Zig 0.14.1.'}
+    $null=New-Item -ItemType Directory -Force -Path dist,build
+    $flags=@('cc','-target','x86_64-windows-gnu','-std=c11','-Wall','-Wextra','-Werror','-s')
+    & $Zig @flags -O0 src/Mock.c -o build/test.exe -luser32 -ladvapi32
+    if($LASTEXITCODE){throw 'Test compilation failed'}
+    & .\build\test.exe
+    if($LASTEXITCODE){throw 'Controller tests failed'}
+    & $Zig @flags -Os '-Wl,--subsystem,windows' src/MiniGlow.c -o build/MiniGlowService.exe -luser32 -ladvapi32
+    if($LASTEXITCODE){throw 'Service compilation failed'}
+    $bytes=[IO.File]::ReadAllBytes("$PWD\build\MiniGlowService.exe")
+    if([BitConverter]::ToUInt16($bytes,[BitConverter]::ToInt32($bytes,60)+92) -ne 2){throw 'Service must be windowless'}
+    if([Text.Encoding]::ASCII.GetString($bytes) -match 'GetAsyncKeyState|GetKeyboardState|SetWindowsHookEx|RegisterHotKey|GetRawInputData'){throw 'Unexpected keyboard API'}
+    $base='MiniGlow-WinMini2025-v1.0.0-x64'
+    $exe="dist\$base.exe"
+    $zip="dist\$base.zip"
+    & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /platform:x64 /optimize+ /warnaserror+ /r:System.ServiceProcess.dll /win32manifest:src\Setup.manifest /resource:build\MiniGlowService.exe,MiniGlowService.exe "/out:$exe" src\Setup.cs
+    if($LASTEXITCODE){throw 'Setup compilation failed'}
+    $preview=& ".\$exe" --preview
+    $hash=(Get-FileHash build\MiniGlowService.exe).Hash
+    if($LASTEXITCODE -or $preview -notcontains "Service SHA-256: $hash"){throw 'Embedded service differs'}
+    if(($preview -match '\[ U \]').Count -ne 1 -or ($preview -match '\[ I \]').Count -ne 1){throw 'Installer panel check failed'}
+    if(($preview | Where-Object {$_.StartsWith('  |') -and $_.Length -ne 68})){throw 'Panel alignment failed'}
+    Compress-Archive -LiteralPath $exe,README.md -DestinationPath $zip -Force
+    $sums=foreach($asset in $exe,$zip){
+        '{0}  {1}' -f (Get-FileHash $asset).Hash.ToLowerInvariant(),(Split-Path -Leaf $asset)
     }
-} finally {Pop-Location}
+    $sums | Set-Content dist\SHA256SUMS.txt -Encoding ASCII
+    $sums
+}finally{Pop-Location}

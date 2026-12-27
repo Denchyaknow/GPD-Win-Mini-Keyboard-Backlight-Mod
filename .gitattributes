@@ -1,5 +1,6 @@
 * text=auto
-*.bat text eol=crlf
 *.ps1 text eol=crlf
 *.c text eol=lf
-*.exe binary
+*.cs text eol=lf
+*.manifest text eol=lf
+*.md text eol=lf

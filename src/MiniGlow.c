@@ -2,24 +2,20 @@
 #define _WIN32_WINNT 0x0a00
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <sddl.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 
 #define NAME "MiniGlow2025"
-#define PREF "SOFTWARE\\MiniGlow2025"
 #define BIOS "HARDWARE\\DESCRIPTION\\System\\BIOS"
-#define TOGGLE "Global\\MiniGlow2025.Toggle"
 #define TIMER 0x03e1
 #define BRIGHT 0x03e2
 static const GUID displayId={0x6fe69556,0x704a,0x47a0,{0x8f,0x24,0xc2,0x8d,0x93,0x6f,0xda,0x47}};
 static const GUID lidId={0xba3e0f4d,0xb817,0x4094,{0xa2,0xd1,0xd5,0x63,0x79,0xe6,0xa0,0xf3}};
-static HANDLE bus,device,wake,quit,toggle;
+static HANDLE bus,device,wake,quit;
 static volatile LONG screen=-1,lid=1,sleeping;
 static SERVICE_STATUS_HANDLE scm;
 static SERVICE_STATUS state={.dwServiceType=SERVICE_WIN32_OWN_PROCESS};
-static BOOL enabled=TRUE;
 static HRESULT (WINAPI *openIO)(HANDLE*);
 static HRESULT (WINAPI *loadIO)(HANDLE,const BYTE*,SIZE_T);
 static HRESULT (WINAPI *execute)(HANDLE,const char*,const UINT64*,SIZE_T,UINT64*,SIZE_T,SIZE_T*);
@@ -128,44 +124,23 @@ static void report(DWORD status,DWORD error){
     state.dwWaitHint=status==SERVICE_START_PENDING?10000:0;
     SetServiceStatus(scm,&state);
 }
-static BOOL signalSetup(void){
-    PSECURITY_DESCRIPTOR sd=NULL;
-    if(!ConvertStringSecurityDescriptorToSecurityDescriptorA(
-       "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x2;;;IU)",SDDL_REVISION_1,&sd,NULL))return FALSE;
-    SECURITY_ATTRIBUTES sa={sizeof(sa),sd,FALSE};
-    toggle=CreateEventA(&sa,FALSE,FALSE,TOGGLE);
-    DWORD err=GetLastError();LocalFree(sd);
-    return toggle && err!=ERROR_ALREADY_EXISTS;
-}
-// Only the BAT menu sends a mode change. No keyboard hooks or session helper.
+// Sleep between hardware checks. Windows power changes wake us immediately.
 static DWORD runLoop(void){
-    HANDLE events[]={quit,wake,toggle};
-    DWORD delay=INFINITE;
+    HANDLE events[]={quit,wake};
+    DWORD delay=0;
     BOOL wasVisible=FALSE;
     for(;;){
-        DWORD event=WaitForMultipleObjects(3,events,FALSE,delay);
+        DWORD event=WaitForMultipleObjects(2,events,FALSE,delay);
         if(event==WAIT_OBJECT_0)return 0;
         if(event==WAIT_FAILED)return ERROR_INVALID_HANDLE;
-        if(event==WAIT_OBJECT_0+2){
-            enabled=!enabled;
-            if(RegSetKeyValueA(HKEY_LOCAL_MACHINE,PREF,"AlwaysOn",REG_DWORD,&enabled,sizeof(enabled)))
-                return ERROR_WRITE_FAULT;
-            wasVisible=FALSE;
-        }
         if(screen<0 && lid && !sleeping){delay=INFINITE;continue;}
         BOOL now=visible();
-        if(now && !enabled){
-            // Let the EC count down normally, with no polling in stock mode.
-            delay=INFINITE;
-            wasVisible=TRUE;
-            continue;
-        }
         enum Action action=now?(wasVisible?MAINTAIN:RESTORE):DARK;
         int r=cycle(action);
         if(r<0)return ERROR_INVALID_DATA;
         if(!r){delay=500;continue;}
         wasVisible=now;
-        // Screen-off keypresses can re-light the keyboard while Windows is awake.
+        // A physical key can restart the timer with a blank display.
         delay=sleeping?INFINITE:(now?7000:3000);
     }
 }
@@ -175,12 +150,11 @@ static void WINAPI service(DWORD argc,LPSTR *argv){
     scm=RegisterServiceCtrlHandlerExA(NAME,control,NULL);
     if(!scm)return;
     report(SERVICE_START_PENDING,0);
-    DWORD n=sizeof(enabled),err=ERROR_DEVICE_NOT_CONNECTED;
-    RegGetValueA(HKEY_LOCAL_MACHINE,PREF,"AlwaysOn",RRF_RT_REG_DWORD,NULL,&enabled,&n);
+    DWORD err=ERROR_DEVICE_NOT_CONNECTED;
     HPOWERNOTIFY d=NULL,l=NULL;
     HANDLE instance=CreateMutexA(NULL,FALSE,"Global\\MiniGlowG161702");
     if(!instance || WaitForSingleObject(instance,0)!=WAIT_OBJECT_0){err=ERROR_BUSY;goto finish;}
-    if(!wake||!quit||!signalSetup()||!connectIO()||cycle(OBSERVE)!=1)goto finish;
+    if(!wake||!quit||!connectIO()||cycle(OBSERVE)!=1)goto finish;
     report(SERVICE_RUNNING,0);
     d=RegisterPowerSettingNotification(scm,&displayId,DEVICE_NOTIFY_SERVICE_HANDLE);
     l=RegisterPowerSettingNotification(scm,&lidId,DEVICE_NOTIFY_SERVICE_HANDLE);
@@ -192,6 +166,7 @@ finish:
     report(SERVICE_STOPPED,err);
 }
 
+#ifdef MINIGLOW_TEST
 static int test(void){
     for(int t=0;t<256;t++)for(int b=0;b<256;b++){
         BOOL valid=t<=30 && (b==0||b==127||b==255);
@@ -204,15 +179,9 @@ static int test(void){
         if(visible()!=(screen>=1&&lid==1&&sleeping==0))return 16;
     return 0;
 }
-int main(int argc, char **argv){
-    const char *args=argc==2?argv[1]:"";
-    if(!strcmp(args,"--test"))return test();
-    if(!strcmp(args,"--model"))return model()?0:1;
-    if(!strcmp(args,"--toggle")){
-        HANDLE event=OpenEventA(EVENT_MODIFY_STATE,FALSE,TOGGLE);
-        return (event&&SetEvent(event))?0:1;
-    }
-    if(argc!=1)return 1;
+#else
+int main(void){
     SERVICE_TABLE_ENTRYA table[]={{NAME,service},{NULL,NULL}};
     return StartServiceCtrlDispatcherA(table)?0:1;
 }
+#endif
