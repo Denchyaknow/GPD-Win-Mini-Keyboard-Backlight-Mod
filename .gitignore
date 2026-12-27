@@ -1,0 +1,9 @@
+*.zip
+*.pdb
+*.obj
+*.log
+*.csv
+*.bin
+*.tmp
+dist/
+.zig-cache/
