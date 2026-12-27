@@ -45,16 +45,10 @@ static class Setup {
     }
     static void Header() {
         if(!Console.IsOutputRedirected) {Console.Title=Product; Console.Clear();}
-        Rule('=');
-        Line(@" __  __  ___  _   _  ___   ____  _      ___ __        __ ", Cyan,true);
-        Line(@"|  \/  ||_ _|| \ | ||_ _| / ___|| |    / _ \\ \      / / ", Cyan,true);
-        Line(@"| |\/| | | | |  \| | | | | |  _ | |   | | | |\ \ /\ / /  ", Cyan,true);
-        Line(@"| |  | | | | | |\  | | | | |_| || |___| |_| | \ V  V /   ", Cyan,true);
-        Line(@"|_|  |_||___||_| \_||___| \____||_____|\___/   \_/\_/    ", Cyan,true);
-        Line();
-        Line(Product.ToUpperInvariant(),ConsoleColor.White,true);
-        Line("Made by Dencho     /     v1.0.0",Cyan,true);
-        Rule('=');
+        Rule('-');
+        Line(Product,Cyan,true);
+        Line("Made by Dencho  /  v1.0.0",ConsoleColor.Gray,true);
+        Rule('-');
     }
     static string State(string id) {
         using(var sc=new ServiceController(id)){
