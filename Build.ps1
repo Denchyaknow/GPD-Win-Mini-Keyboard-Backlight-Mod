@@ -24,7 +24,7 @@ try {
     if($LASTEXITCODE -or $preview -notcontains "Service SHA-256: $hash"){throw 'Embedded service differs'}
     if(($preview -match '\[ U \]').Count -ne 1 -or ($preview -match '\[ I \]').Count -ne 1){throw 'Installer panel check failed'}
     if(($preview | Where-Object {$_.StartsWith('  |') -and $_.Length -ne 68})){throw 'Panel alignment failed'}
-    Compress-Archive -LiteralPath $exe,README.md -DestinationPath $zip -Force
+    Compress-Archive -LiteralPath $exe,README.md,Example.png -DestinationPath $zip -Force
     $sums=foreach($asset in $exe,$zip){
         '{0}  {1}' -f (Get-FileHash $asset).Hash.ToLowerInvariant(),(Split-Path -Leaf $asset)
     }

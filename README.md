@@ -2,7 +2,7 @@
 
 **Made by Dencho** · Windows 11 x64 · GPD Win Mini **2025** · HX 370
 
-> I just wanted my keyboard backlight to stay on. Made this, hope it helps someone.
+![MiniGlow v1.0.0 showing the service and PawnIO driver running on a GPD Win Mini 2025](Example.png)
 
 Your keyboard has a 30-second attention span. MiniGlow keeps the light on while the display is awake and the lid is open. Turn the keyboard light off with its normal hardware shortcut and MiniGlow leaves it off.
 
