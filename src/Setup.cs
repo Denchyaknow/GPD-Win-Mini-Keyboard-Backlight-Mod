@@ -67,17 +67,17 @@ static class Setup {
             && (string)Registry.GetValue(hw+"BIOS","BIOSVersion","")=="2.08"
             && ((string)Registry.GetValue(hw+@"CentralProcessor\0","ProcessorNameString","")??"").Trim()=="AMD Ryzen AI 9 HX 370 w/ Radeon 890M";
     }
-    static void Status(string label,string value) {
+    static void Status(string label,string value,bool good) {
         Ink("  |",Dim);Ink("  "+label.PadRight(18)+" : ",ConsoleColor.Gray);
-        Ink(value.PadRight(Width-23),Cyan); Ink("|\n",Dim);
+        Ink(value.PadRight(Width-23),good ? ConsoleColor.Green : ConsoleColor.Red); Ink("|\n",Dim);
     }
     static void Panel(string service,string driver,bool supported) {
         bool installed=service!="Not installed";
         Header();
         Line("STATUS",Cyan);
-        Status("MiniGlow service",service);
-        Status("PawnIO driver",driver);
-        Status("Hardware",supported?"Win Mini 2025 / HX 370 / BIOS 2.08":"Unsupported model or BIOS");
+        Status("MiniGlow service",service,service=="Running");
+        Status("PawnIO driver",driver,driver=="Running");
+        Status("Hardware",supported?"Win Mini 2025 / HX 370 / BIOS 2.08":"Unsupported model or BIOS",supported);
         Rule('-');
         if(installed){
             Line("WHAT UNINSTALL DOES",Cyan);
@@ -98,7 +98,7 @@ static class Setup {
         Rule('-');
         Line(installed?"[ U ]  Uninstall MiniGlow                 [ Q ]  Exit":
              supported?"[ I ]  Install MiniGlow                   [ Q ]  Exit":"[ Q ]  Exit",Cyan,true);
-        Rule('=');
+        Rule('-');
     }
     static string Ask(string prompt) {
         Ink("\n  "+prompt+"  >  ",Cyan);
