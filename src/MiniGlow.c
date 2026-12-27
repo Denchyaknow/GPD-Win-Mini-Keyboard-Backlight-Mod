@@ -137,41 +137,36 @@ static BOOL signalSetup(void){
     DWORD err=GetLastError();LocalFree(sd);
     return toggle && err!=ERROR_ALREADY_EXISTS;
 }
+// Only the BAT menu sends a mode change. No keyboard hooks or session helper.
 static DWORD runLoop(void){
     HANDLE events[]={quit,wake,toggle};
-    DWORD delay=0; ULONGLONG last=0;
-    BOOL wasVisible=FALSE,first=TRUE;
-    int pulses=0;BOOL darkPhase=FALSE;
+    DWORD delay=INFINITE;
+    BOOL wasVisible=FALSE;
     for(;;){
-        DWORD e=WaitForMultipleObjects(3,events,FALSE,delay);
-        if(e==WAIT_OBJECT_0){if(darkPhase && visible())cycle(RESTORE);return 0;}
-        if(e==WAIT_FAILED)return ERROR_INVALID_HANDLE;
-        if(e==WAIT_OBJECT_0+2 && (!last || GetTickCount64()-last>=2000)){
-            last=GetTickCount64(); enabled=!enabled;
+        DWORD event=WaitForMultipleObjects(3,events,FALSE,delay);
+        if(event==WAIT_OBJECT_0)return 0;
+        if(event==WAIT_FAILED)return ERROR_INVALID_HANDLE;
+        if(event==WAIT_OBJECT_0+2){
+            enabled=!enabled;
             if(RegSetKeyValueA(HKEY_LOCAL_MACHINE,PREF,"AlwaysOn",REG_DWORD,&enabled,sizeof(enabled)))
                 return ERROR_WRITE_FAULT;
-            pulses=enabled?2:1;darkPhase=FALSE;
+            wasVisible=FALSE;
         }
-        if(screen<0 && lid && !sleeping){delay=1000;continue;}
+        if(screen<0 && lid && !sleeping){delay=INFINITE;continue;}
         BOOL now=visible();
-        enum Action action=OBSERVE;
-        delay=INFINITE;
-        if(!now){
-            pulses=0;darkPhase=FALSE;
-            if(first || wasVisible || e==WAIT_OBJECT_0+1 || e==WAIT_TIMEOUT)action=DARK;
-            // A physical key may have restarted the timer with the lid closed.
-            if(!sleeping)delay=3000;
-        }else if(pulses){
-            action=darkPhase?RESTORE:DARK;
-            delay=darkPhase?650:1100;
-        }else if(enabled){
-            action=wasVisible?MAINTAIN:RESTORE;delay=7000;
+        if(now && !enabled){
+            // Let the EC count down normally, with no polling in stock mode.
+            delay=INFINITE;
+            wasVisible=TRUE;
+            continue;
         }
-        int r=action==OBSERVE?1:cycle(action);
+        enum Action action=now?(wasVisible?MAINTAIN:RESTORE):DARK;
+        int r=cycle(action);
         if(r<0)return ERROR_INVALID_DATA;
-        if(!r){delay=250;continue;}
-        if(now && pulses){if(darkPhase)pulses--;darkPhase=!darkPhase;}
-        first=FALSE;wasVisible=now;
+        if(!r){delay=500;continue;}
+        wasVisible=now;
+        // Screen-off keypresses can re-light the keyboard while Windows is awake.
+        delay=sleeping?INFINITE:(now?7000:3000);
     }
 }
 static void WINAPI service(DWORD argc,LPSTR *argv){
@@ -197,28 +192,6 @@ finish:
     report(SERVICE_STOPPED,err);
 }
 
-static BOOL held(BOOL down,ULONGLONG now){
-    static ULONGLONG start,previous;
-    static BOOL fired;
-    if(!down || now-previous>900){start=0;fired=FALSE;}
-    previous=now;
-    if(!down)return FALSE;
-    if(!start)start=now;
-    if(!fired && now-start>=5000){fired=TRUE;return TRUE;}
-    return FALSE;
-}
-static int hotkeys(void){
-    HANDLE one=CreateMutexA(NULL,TRUE,"Local\\MiniGlow2025.Keys");
-    if(!one || GetLastError()==ERROR_ALREADY_EXISTS)return 0;
-    for(;;){
-        if(held((GetAsyncKeyState(VK_CONTROL)&0x8000) &&
-                (GetAsyncKeyState(VK_F12)&0x8000),GetTickCount64())){
-            HANDLE event=OpenEventA(EVENT_MODIFY_STATE,FALSE,TOGGLE);
-            if(event){SetEvent(event);CloseHandle(event);}
-        }
-        Sleep(250);
-    }
-}
 static int test(void){
     for(int t=0;t<256;t++)for(int b=0;b<256;b++){
         BOOL valid=t<=30 && (b==0||b==127||b==255);
@@ -227,21 +200,19 @@ static int test(void){
         if(plan(DARK,t,b)!=(!valid?-2:(b&&t?0:-1)))return 12;
         if(plan(RESTORE,t,b)!=(!valid?-2:(b&&t<30?30:-1)))return 13;
     }
-    for(int i=0;i<60;i++)if(held(TRUE,100+i*250)!=(i==20))return 14;
-    if(held(FALSE,15100) || held(TRUE,16000) || held(TRUE,23000))return 15;
     for(screen=-1;screen<=2;screen++)for(lid=0;lid<=1;lid++)for(sleeping=0;sleeping<=1;sleeping++)
         if(visible()!=(screen>=1&&lid==1&&sleeping==0))return 16;
     return 0;
 }
 int main(int argc, char **argv){
     const char *args=argc==2?argv[1]:"";
-    if(!strcmp(args,"--keys"))return hotkeys();
     if(!strcmp(args,"--test"))return test();
     if(!strcmp(args,"--model"))return model()?0:1;
     if(!strcmp(args,"--toggle")){
         HANDLE event=OpenEventA(EVENT_MODIFY_STATE,FALSE,TOGGLE);
         return (event&&SetEvent(event))?0:1;
     }
+    if(argc!=1)return 1;
     SERVICE_TABLE_ENTRYA table[]={{NAME,service},{NULL,NULL}};
     return StartServiceCtrlDispatcherA(table)?0:1;
 }

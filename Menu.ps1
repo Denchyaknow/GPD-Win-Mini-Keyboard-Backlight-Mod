@@ -10,7 +10,7 @@ $modHash='B3896A1CAB0D808FCA31FE2EBCAE045D59DAC690DA87B17C858BB8DA357EB45E'
 $modUrl='https://raw.githubusercontent.com/LibreHardwareMonitor/LibreHardwareMonitor/c1b6a530f7f29ed8a9028639184ef9ddc02e038f/LibreHardwareMonitorLib/Resources/PawnIo/LpcIO.bin'
 $setupUrl='https://github.com/namazso/PawnIO.Setup/releases/download/2.2.0/PawnIO_setup.exe'
 $setupHash='1F519A22E47187F70A1379A48CA604981C4FCF694F4E65B734AAA74A9FBA3032'
-$exeHash='77E935DA70FF3EB74D561DD8A244EC955FC7BFEE0BB1E3DF8603EA1813E043DB'
+$exeHash='534F5BA64A511B70D360C82817F8EFEED9E20DDB06E2B1CAF3C5E4ADDE6325F4'
 function Assert-Hash($file,$expected){
     if((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expected){throw "Unexpected SHA-256 for $file. Get a fresh copy."}
 }
@@ -60,17 +60,15 @@ function Show-State {
     $mode=if($service -eq 'Not installed'){'Not configured'}
         elseif((Get-ItemProperty $prefs -Name AlwaysOn -ErrorAction SilentlyContinue).AlwaysOn -eq 0){'Off (stock timeout)'}
         elseif($service -eq 'Running'){'On'}else{'On (paused)'}
-    $helper=if(Get-Process MiniGlowService -ErrorAction SilentlyContinue | Where-Object SessionId -eq (Get-Process -Id $PID).SessionId){'Running'}else{'Inactive'}
     Write-Host '  +==========================================================+' -ForegroundColor Cyan
     Write-Host '  |           GPD WIN MINI KEYBOARD BACKLIGHT MOD            |' -ForegroundColor White
     Write-Host '  +==========================================================+' -ForegroundColor Cyan
-    Write-Host '    Hello, night owl!                        MiniGlow 0.1.1' -ForegroundColor Gray
+    Write-Host '    Hello, night owl!                        MiniGlow 0.2.0' -ForegroundColor Gray
     Write-Host ''
     Write-Host '  -- STATUS --------------------------------------------------' -ForegroundColor Cyan
     Show-StatusLine 'PawnIO driver' (Get-State 'PawnIO')
     Show-StatusLine 'MiniGlow service' $service
     Show-StatusLine 'Always-on' $mode
-    Show-StatusLine 'Hotkey helper' $helper
     if(Test-PrototypeActive){Write-Host '    Note: Close the old MiniGlow console before installing.' -ForegroundColor Yellow}
 }
 function Show-Choices {
@@ -81,11 +79,10 @@ function Show-Choices {
     Write-Host '    [5] Uninstall                 [R] Refresh status'
     Write-Host '    [Q] Quit menu'
     Write-Host ''
-    Write-Host '  +-- OPTIONAL SHORTCUT  /  AFTER INSTALLATION --------------+' -ForegroundColor DarkCyan
-    Write-Host '  |  Toggle       : Ctrl + F12  (hold for 5 seconds)         |' -ForegroundColor Gray
-    Write-Host '  |  One pulse    : Stock timeout                            |' -ForegroundColor Gray
-    Write-Host '  |  Two pulses   : Always-on                                |' -ForegroundColor Gray
-    Write-Host '  +----------------------------------------------------------+' -ForegroundColor DarkCyan
+    Write-Host '  -- HOW IT WORKS --------------------------------------------' -ForegroundColor DarkCyan
+    Write-Host '    Always-on : Keeps the light on while the screen is awake.'
+    Write-Host '    Stock     : Restores the normal 30-second timeout.'
+    Write-Host '    Both modes follow the display and lid.'
     Write-Host ''
 }
 function Assert-Package {
@@ -105,9 +102,20 @@ function Assert-ServicePath {
     if((Test-Path $key) -and (Get-ItemProperty $key).ImagePath -ne ('"'+$exe+'"')){throw 'Service name is already in use by another program.'}
     if((Test-Path $homeDir) -and ((Get-Item $homeDir).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'Unexpected install folder link.'}
 }
+function Remove-LegacyHelper {
+    # Only remove our own 0.1.x logon entry. No new startup entry is created.
+    $old=(Get-ItemProperty $runKey -Name $name -ErrorAction SilentlyContinue).$name
+    if($old -eq ('"'+$exe+'" --keys')){Remove-ItemProperty $runKey -Name $name}
+}
 function Stop-Glow {
     if((Get-State $name) -notin 'Not installed','Stopped'){Stop-Service -Name $name}
-    Get-Process -Name MiniGlowService -ErrorAction SilentlyContinue | Where-Object {$_.SessionId -ne 0 -and $_.Path -eq $exe} | Stop-Process -Force
+    # Retire any legacy per-user copy before replacing the executable.
+    foreach($old in (Get-Process -Name MiniGlowService -ErrorAction SilentlyContinue)){
+        if($old.SessionId -ne 0 -and $old.Path -eq $exe){
+            Stop-Process -InputObject $old -Force
+            if(!$old.WaitForExit(5000)){throw 'The old version is still closing. Retry in a moment.'}
+        }
+    }
 }
 function Start-Glow {
     if((Get-State $name) -ne 'Running'){Start-Service -Name $name}
@@ -132,6 +140,7 @@ function Install-Glow {
         Get-Verified $modUrl $mod $modHash
     }
     Stop-Glow
+    Remove-LegacyHelper
     Copy-Item -LiteralPath $source -Destination $exe -Force
     Assert-Hash $exe $exeHash
     if((Get-State $name) -eq 'Not installed'){
@@ -142,11 +151,10 @@ function Install-Glow {
         New-ItemProperty -Path $prefs -Name AlwaysOn -PropertyType DWord -Value 1 | Out-Null
     }
     Start-Glow
-    New-ItemProperty -Path $runKey -Name $name -PropertyType String -Value ('"'+$exe+'" --keys') -Force | Out-Null
 }
 function Remove-Glow {
     Stop-Glow
-    Remove-ItemProperty $runKey -Name $name -ErrorAction SilentlyContinue
+    Remove-LegacyHelper
     if((Get-State $name) -ne 'Not installed'){
         & "$env:SystemRoot\System32\sc.exe" delete $name
         if($LASTEXITCODE){throw 'Service removal failed.'}
@@ -163,7 +171,7 @@ function Invoke-AdminAction($verb){
     $arguments='-NoProfile -ExecutionPolicy RemoteSigned -File "'+$PSCommandPath+'" -Action '+$verb
     $p=Start-Process -FilePath "$PSHOME\powershell.exe" -Verb RunAs -ArgumentList $arguments -WindowStyle Normal -Wait -PassThru
     if($p.ExitCode -ne 0){throw "$verb did not finish."}
-    if($verb -in 'Install','Start'){Start-Process -FilePath $exe -ArgumentList '--keys' -WindowStyle Hidden}
+
 }
 if($Action -eq 'Check'){Show-State; Assert-Package; Write-Host 'Package and model checks passed.'; return}
 if($Action -ne 'Menu'){
@@ -187,7 +195,7 @@ while($true){
         switch((Read-Host '  Choose a menu option').Trim()){
             '1' {
                 Assert-Package
-                Write-Host 'Close other EC tools. Install a boot service, logon helper, and PawnIO if missing?'
+                Write-Host 'Close other EC tools. Install the automatic service and PawnIO if missing?'
                 if((Read-Host '  Y to install') -eq 'Y'){Invoke-AdminAction Install}
             }
             '2' {Invoke-Client $exe '--toggle'; Start-Sleep -Milliseconds 350}
