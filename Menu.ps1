@@ -22,6 +22,28 @@ function Get-State($id){
     $s=[System.ServiceProcess.ServiceController]::new($id)
     try {return $s.Status.ToString()} catch {return 'Not installed'} finally {$s.Dispose()}
 }
+function Test-PrototypeActive {
+    # The old bootstrap can stay open after setup without owning the EC.
+    # A running service already owns the exclusive instance mutex itself.
+    if((Get-State $name) -eq 'Running'){return $false}
+    if(!(Get-Process MiniGlow -ErrorAction SilentlyContinue)){return $false}
+    try {
+        $mutex=[Threading.Mutex]::OpenExisting('Global\MiniGlowG161702')
+        try {
+            try {$acquired=$mutex.WaitOne(0)} catch [Threading.AbandonedMutexException] {$acquired=$true}
+            if($acquired){$mutex.ReleaseMutex()}
+            return !$acquired
+        } finally {$mutex.Dispose()}
+    } catch [Threading.WaitHandleCannotBeOpenedException] {return $false}
+      catch [UnauthorizedAccessException] {return $true}
+}
+function Test-Elevated {
+    $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal=[Security.Principal.WindowsPrincipal]::new($identity)
+        return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    } finally {$identity.Dispose()}
+}
 function Show-StatusLine($label,$value){
     $color=switch($value){
         'Running' {'Green'}
@@ -42,14 +64,14 @@ function Show-State {
     Write-Host '  +==========================================================+' -ForegroundColor Cyan
     Write-Host '  |           GPD WIN MINI KEYBOARD BACKLIGHT MOD            |' -ForegroundColor White
     Write-Host '  +==========================================================+' -ForegroundColor Cyan
-    Write-Host '    Hello, night owl!                        MiniGlow 0.1.0' -ForegroundColor Gray
+    Write-Host '    Hello, night owl!                        MiniGlow 0.1.1' -ForegroundColor Gray
     Write-Host ''
     Write-Host '  -- STATUS --------------------------------------------------' -ForegroundColor Cyan
     Show-StatusLine 'PawnIO driver' (Get-State 'PawnIO')
     Show-StatusLine 'MiniGlow service' $service
     Show-StatusLine 'Always-on' $mode
     Show-StatusLine 'Hotkey helper' $helper
-    if(Get-Process MiniGlow -ErrorAction SilentlyContinue){Write-Host '    Note: Close the old MiniGlow console before installing.' -ForegroundColor Yellow}
+    if(Test-PrototypeActive){Write-Host '    Note: Close the old MiniGlow console before installing.' -ForegroundColor Yellow}
 }
 function Show-Choices {
     Write-Host ''
@@ -94,7 +116,7 @@ function Start-Glow {
 }
 function Install-Glow {
     Assert-Package
-    if(Get-Process MiniGlow -ErrorAction SilentlyContinue){throw 'Close the old MiniGlow console and try again.'}
+    if(Test-PrototypeActive){throw 'Close the old MiniGlow console and try again.'}
     if(!(Test-Path $homeDir)){New-Item -ItemType Directory -Path $homeDir | Out-Null}
     if(!(Test-Path 'C:\Program Files\PawnIO\PawnIOLib.dll')){
         $setup=Join-Path $homeDir 'PawnIO_setup.exe'
@@ -146,7 +168,7 @@ function Invoke-AdminAction($verb){
 if($Action -eq 'Check'){Show-State; Assert-Package; Write-Host 'Package and model checks passed.'; return}
 if($Action -ne 'Menu'){
     try {
-        if(!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrator')){throw 'Requires an elevated menu action.'}
+        if(!(Test-Elevated)){throw 'Windows did not grant admin rights. Reopen START HERE.bat as administrator and retry.'}
         Assert-ServicePath
         switch($Action){
             Install {Install-Glow}
@@ -155,7 +177,7 @@ if($Action -ne 'Menu'){
             Stop {Stop-Glow}
         }
         exit 0
-    }catch{Write-Host $_.Exception.Message -ForegroundColor Red;Read-Host 'Press Enter';exit 1}
+    }catch{Write-Host ("{0} failed at line {1}: {2}" -f $Action,$_.InvocationInfo.ScriptLineNumber,$_.Exception.Message) -ForegroundColor Red;Read-Host 'Press Enter';exit 1}
 }
 while($true){
     Clear-Host

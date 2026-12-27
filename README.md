@@ -2,7 +2,7 @@
 
 > I just wanted my keyboard backlight to stay on. Made this, hope it helps someone.
 
-**[Download MiniGlow for Windows](https://github.com/Denchyaknow/GPD-Win-Mini-Keyboard-Backlight-Mod/releases/download/v0.1.0/MiniGlow-0.1.0-win-x64.zip)** · [Compatibility](#compatibility) · [Uninstall](#uninstall) · [How it works](#how-it-works)
+**[Download MiniGlow for Windows](https://github.com/Denchyaknow/GPD-Win-Mini-Keyboard-Backlight-Mod/releases/download/v0.1.1/MiniGlow-0.1.1-win-x64.zip)** · [Compatibility](#compatibility) · [Uninstall](#uninstall) · [How it works](#how-it-works)
 
 ## Quickstart
 
@@ -29,7 +29,7 @@ No command window needs to stay open. Windows starts the service on boot and the
 | EC | IT5570, revision byte 2 |
 | OS | Windows 11 x64, standard C drive and Program Files paths |
 
-The original console prototype kept the light on during testing on a white 2025 Mini. On that device we measured a 30-second countdown and a dim setting of 127. The service is a native rewrite. Display blanking, pulses, resume and startup need physical checks on the target device. See the [test checklist](TESTING.md).
+The original console prototype kept the light on during testing on a white 2025 Mini. On that device we measured a 30-second countdown and a dim setting of 127. The native service installed and started on that Mini. Menu commands switched the saved mode off and back on. Physical hotkey behavior, pulse visibility, display blanking, resume and reboot still need confirmation. See the [test checklist](TESTING.md).
 
 **Hardware caution** — This uses a kernel driver to reach the EC. A conflicting hardware utility can interrupt an address operation and redirect a write. Close fan-control and EC-monitoring programs first. If you rely on another utility for safe cooling, don't run these together. Never remove the model checks just to try a different device.
 
