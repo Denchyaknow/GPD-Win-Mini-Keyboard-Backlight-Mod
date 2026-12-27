@@ -17,4 +17,4 @@ Open the same EXE anytime. Press **2** to turn MiniGlow off or on, or **1** to u
 
 Setup needs internet access and installs [PawnIO](https://pawnio.eu/) if missing. Uninstall leaves that shared driver in place.
 
-Made by **Dencho** · Inspired by [StevenRCE0’s Linux driver](https://github.com/StevenRCE0/gpd-win-mini-ec) and [khant14’s Windows port](https://github.com/khant14/gpd-win-mini-ec/blob/main/windows/gpd-kbd-backlight.ps1).
+**Dencho** built MiniGlow as a native Windows service using the timer method from [StevenRCE0’s Linux driver](https://github.com/StevenRCE0/gpd-win-mini-ec) and the PawnIO approach from [khant14’s PowerShell script](https://github.com/khant14/gpd-win-mini-ec/blob/main/windows/gpd-kbd-backlight.ps1).
