@@ -11,16 +11,16 @@ using System.ServiceProcess;
 using System.Threading;
 using Microsoft.Win32;
 
-[assembly: AssemblyProduct("GPD Win Mini 2025 Keyboard Backlight Mod")]
+[assembly: AssemblyProduct("GPD Win Mini Keyboard Backlight Mod")]
 [assembly: AssemblyTitle("MiniGlow Setup")]
 [assembly: AssemblyCompany("Dencho")]
 [assembly: AssemblyDescription("Made by Dencho")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 static class Setup {
     const string Name = "MiniGlow2025";
-    const string Product = "GPD Win Mini 2025 Keyboard Backlight Mod";
+    const string Product = "GPD Win Mini Keyboard Backlight Mod";
     const string Root = @"C:\Program Files\MiniGlow2025";
     const string Binary = Root + @"\MiniGlowService.exe";
     const string Module = Root + @"\LpcIO.bin";
@@ -47,7 +47,7 @@ static class Setup {
         if(!Console.IsOutputRedirected) {Console.Title=Product; Console.Clear();}
         Rule('-');
         Line(Product,Cyan,true);
-        Line("Made by Dencho  /  v1.1.0",ConsoleColor.Gray,true);
+        Line("Made by Dencho  /  v1.2.0",ConsoleColor.Gray,true);
         Rule('-');
     }
     static string State(string id) {
@@ -60,23 +60,97 @@ static class Setup {
             }
         }
     }
-    static bool Supported() {
-        const string hw=@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\";
-        return (string)Registry.GetValue(hw+"BIOS","SystemManufacturer","")=="GPD"
-            && (string)Registry.GetValue(hw+"BIOS","SystemProductName","")=="G1617-02"
-            && (string)Registry.GetValue(hw+"BIOS","BIOSVersion","")=="2.08"
-            && ((string)Registry.GetValue(hw+@"CentralProcessor\0","ProcessorNameString","")??"").Trim()=="AMD Ryzen AI 9 HX 370 w/ Radeon 890M";
+    const string BiosKey=@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\BIOS";
+    static readonly string[] Fields={"SystemManufacturer","SystemProductName","BIOSVersion"};
+    static string Field(string id){
+        return Registry.GetValue(BiosKey,id,"") as string ?? "";
+    }
+    static bool KnownMini(string vendor,string model){
+        return vendor.Trim().Equals("GPD",StringComparison.OrdinalIgnoreCase) &&
+            (model.Trim().Equals("G1617-01",StringComparison.OrdinalIgnoreCase) ||
+             model.Trim().Equals("G1617-02",StringComparison.OrdinalIgnoreCase));
+    }
+    static bool Supported(){
+        // The PawnIO LpcIO module requires native x64. No SKU, CPU or BIOS whitelist.
+        string processor=Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+                                           "PROCESSOR_ARCHITECTURE","") as string;
+        if(!Environment.Is64BitProcess || !String.Equals(processor,"AMD64",StringComparison.OrdinalIgnoreCase))
+            return false;
+        foreach(string field in Fields){
+            string v=Field(field);
+            if(String.IsNullOrWhiteSpace(v) || v.Length>=256)return false;
+        }
+        return Directory.Exists(@"C:\Program Files");
+    }
+    static string HardwareLabel(){
+        string vendor=Field(Fields[0]).Trim(),model=Field(Fields[1]).Trim();
+        string label=(KnownMini(vendor,model)?"Win Mini ":"Experimental / ")+model+" / BIOS "+Field(Fields[2]).Trim();
+        label=System.Text.RegularExpressions.Regex.Replace(label,@"[^\x20-\x7e]","?");
+        return label.Substring(0,Math.Min(Width-23,label.Length));
+    }
+    static void ConfirmProbe(){
+        Need(!Console.IsInputRedirected,"Run setup interactively to check the keyboard light.");
+        if(KnownMini(Field(Fields[0]),Field(Fields[1])))return;
+        Ink("\n  Experimental hardware. Close all EC and fan tools first.\n",ConsoleColor.Yellow);
+        Step("Only continue if you have verified IT5570 on ports 4E/4F.");
+        Step("Even a read selects addresses on these ports. On unrelated");
+        Step("hardware that can change other settings or cause damage.");
+        Need(Ask("Type IT5570 to confirm that hardware, or Enter to cancel")=="IT5570","Cancelled.");
+    }
+    static int ProbeSample(string argument){
+        var start=new ProcessStartInfo(Binary,argument){UseShellExecute=false,CreateNoWindow=true};
+        using(var process=Process.Start(start)){
+            process.WaitForExit();
+            int result=process.ExitCode;
+            switch(result){
+                case 10:throw new Exception("Another MiniGlow session is active. Close it first.");
+                case 11:throw new Exception("Unable to open PawnIO. Check the driver and module.");
+                case 12:throw new Exception("Controller busy. Close EC utilities and retry.");
+                case 13:throw new Exception("Controller ID or register values do not match the IT5570 timer layout.");
+                case 14:throw new Exception("Enable dim or bright backlighting and leave it unchanged.");
+                case 15:throw new Exception("The timer did not match the expected countdown or keypress reset.");
+            }
+            Need((result>>16)==1 && ((result>>8)&255)<255 && ((result&255)==127 || (result&255)==255),
+                 "Controller test failed. No timer changes made.");
+            return result;
+        }
+    }
+    static int VerifyTimer(){
+        Step("Turn the keyboard light on. Keep the screen awake.");
+        Step("Press ENTER on the built-in keyboard, then leave it alone for 32 seconds.");
+        Step("Press Escape to cancel before starting.");
+        // A backlight shortcut can also send a normal key to the console.
+        ConsoleKey key;
+        while((key=Console.ReadKey(true).Key)!=ConsoleKey.Enter)
+            Need(key!=ConsoleKey.Escape,"Test cancelled.");
+        Step("Watching the timer without changing it...");
+        int sample=ProbeSample("--probe");
+        while(Console.KeyAvailable)Console.ReadKey(true);
+        Step("Did the light go out at about 30 seconds?");
+        Step("Press Y on the built-in keyboard only if it did. Any other key cancels.");
+        Need(Console.ReadKey(true).Key==ConsoleKey.Y,"Light not confirmed. No service installed.");
+        Need(ProbeSample("--reset")==sample,"Brightness or EC revision changed. No service installed.");
+        return (sample>>8)&255;
+    }
+    static void SaveProfile(int revision){
+        // No serial number or input data is stored. SCM removes this key on uninstall.
+        string path=ServiceKey+@"\Parameters";
+        foreach(string field in Fields)Registry.SetValue(path,field,Field(field),RegistryValueKind.String);
+        Registry.SetValue(path,"ECRevision",revision,RegistryValueKind.DWord);
     }
     static void Status(string label,string value,bool good) {
         Ink("  |",Dim);Ink("  "+label.PadRight(18)+" : ",ConsoleColor.Gray);
         Ink(value.PadRight(Width-23),good ? ConsoleColor.Green : ConsoleColor.Red); Ink("|\n",Dim);
     }
-    static string[] Options(string service,bool supported){
+    static string[] Options(string service,bool supported,bool broken=false){
+        if(broken)return new[]{"Uninstall broken PawnIO","Exit"};
+        if(service==Orphan)return supported?new[]{"Repair MiniGlow","Remove leftover MiniGlow files","Exit"}:
+            new[]{"Remove leftover MiniGlow files","Exit"};
         if(service=="Not installed")
             return supported ? new[]{"Install MiniGlow","Exit"} : new[]{"Exit"};
         return new[]{"Uninstall MiniGlow",service=="Running"?"Turn MiniGlow off":"Turn MiniGlow on","Exit"};
     }
-    static int DefaultIndex(string[] options){return options.Length==3?1:0;}
+    static int DefaultIndex(string[] options){return options[0]=="Repair MiniGlow"?0:options.Length==3?1:0;}
     static void MenuRows(string[] options,int selected){
         for(int i=0;i<options.Length;i++){
             bool active=i==selected;
@@ -93,13 +167,19 @@ static class Setup {
         Line("STATUS",Cyan);
         Status("MiniGlow service",service,service=="Running");
         Status("PawnIO driver",driver,driver=="Running");
-        Status("Hardware",supported?"Win Mini 2025 / HX 370 / BIOS 2.08":"Unsupported model or BIOS",supported);
+        Status("Hardware",supported?HardwareLabel():"Missing platform information",supported && KnownMini(Field(Fields[0]),Field(Fields[1])));
         Rule('-');
-        if(service=="Not installed"){
+        if(driver==MissingDriver){
+            Line("PawnIO is listed in Windows, but its driver is missing.");
+            Line(options[0]=="Uninstall broken PawnIO"?"Remove the stale entry, then reopen setup to reinstall.":"Check PawnIO in Windows Settings > Apps before retrying.");
+        }else if(service==Orphan){
+            Line("MiniGlow files remain but the service is missing.");
+            Line("Repair restores the service. Cleanup leaves PawnIO alone.");
+        }else if(service=="Not installed"){
             if(supported){
-                Line("Keeps the keyboard lit while the display is awake.");
+                Line("Setup checks the 30-second timer before enabling writes.");
                 Line("Close EC tools first. Setup may install PawnIO.");
-            }else Line("Requires GPD G1617-02 / HX 370 / BIOS 2.08.",ConsoleColor.Yellow);
+            }else Line("Requires native x64 Windows and SMBIOS platform details.",ConsoleColor.Yellow);
         }else{
             Line(service=="Running"?"On  /  Light follows the screen and lid.":"Off  /  The normal keyboard timeout applies.");
             Line("Your on/off choice survives restarts.");
@@ -243,33 +323,112 @@ static class Setup {
         if(Directory.Exists(Root) && Directory.GetFileSystemEntries(Root).Length==0)Directory.Delete(Root);
         Step("MiniGlow removed. PawnIO was left in place.");
     }
+    const string PawnKey=@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PawnIO";
+    const string PawnRemove=@"C:\Program Files\PawnIO\uninstall.exe";
+    const string Orphan="Files only";
+    const string MissingDriver="App present / driver missing";
+    static bool IsKnown(string path,string expected){
+        return File.Exists(path) && (File.GetAttributes(path)&FileAttributes.ReparsePoint)==0
+            && Hash(File.ReadAllBytes(path))==expected;
+    }
+    static bool BrokenPawn(){
+        return State("PawnIO")=="Not installed" && Registry.GetValue(PawnKey,"DisplayVersion",null)!=null;
+    }
+    static bool CanRemovePawn(){
+        return BrokenPawn() && (string)Registry.GetValue(PawnKey,"DisplayVersion","")=="2.2.0.0"
+            && IsKnown(PawnRemove,DriverHash);
+    }
+    static void CleanupPawn(){
+        Need(CanRemovePawn(),"PawnIO changed or its installer is unknown. Use Windows Installed apps.");
+        Need(Ask("Remove the shared PawnIO app with its official uninstaller? [Y/N]")=="Y","Cancelled.");
+        Need(CanRemovePawn(),"Driver state changed. Reopen setup.");
+        using(var p=Process.Start(new ProcessStartInfo(PawnRemove,"-uninstall"){UseShellExecute=true})){
+            p.WaitForExit();
+            Need(p.ExitCode!=3010,"Restart Windows to finish uninstalling PawnIO.");
+            Need(p.ExitCode==0 && !BrokenPawn(),"PawnIO removal was not completed.");
+        }
+    }
+    static bool RecognizedBinary(string hash){
+        return hash==Hash(Payload())
+            || hash=="710C4B85738C4F1AF9FDE72D79F54404373220E9BD4911DBF73E487E7B7A7819" // 1.0 - 1.1.1
+            || hash=="534F5BA64A511B70D360C82817F8EFEED9E20DDB06E2B1CAF3C5E4ADDE6325F4" // 0.2.0
+            || hash=="8757239EA213762F08A7D05B33F17252AC700C190790C51A9853D971257173AE" // 0.1.2
+            || hash=="77E935DA70FF3EB74D561DD8A244EC955FC7BFEE0BB1E3DF8603EA1813E043DB"; // 0.1.0/1
+    }
+    static void CheckLeftovers(){
+        if(File.Exists(Binary)){
+            Need((File.GetAttributes(Binary)&FileAttributes.ReparsePoint)==0 &&
+                RecognizedBinary(Hash(File.ReadAllBytes(Binary))),"Unknown service file. Left untouched.");
+        }
+        if(File.Exists(Module))Need(IsKnown(Module,ModuleHash),"Unknown LpcIO module. Left untouched.");
+    }
+    static void CleanStagedInstallers(){
+        if(!Directory.Exists(Root))return;
+        foreach(string path in Directory.GetFiles(Root,"PawnIO-*.exe")){
+            Guid id;
+            if(!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path).Substring(7),"N",out id))continue;
+            try{
+                if(IsKnown(path,DriverHash) && Process.GetProcessesByName(Path.GetFileNameWithoutExtension(path)).Length==0)
+                    File.Delete(path);
+            }catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+    }
+    static void RemoveLeftovers(){
+        Need(State(Name)=="Not installed","Service state changed.");
+        CheckLeftovers();
+        if(File.Exists(Binary))DeleteFile(Binary);
+        if(File.Exists(Module))DeleteFile(Module);
+        CleanStagedInstallers();
+        if(Directory.Exists(Root) && Directory.GetFileSystemEntries(Root).Length==0)Directory.Delete(Root);
+    }
+    static void EnsurePawn(){
+        if(File.Exists(Driver) && State("PawnIO")!="Not installed")return;
+        Need(!BrokenPawn(),"PawnIO has an app entry but no driver. Remove the broken entry, then retry.");
+        Step("Opening official PawnIO setup. Follow its prompts.");
+        string path=Path.Combine(Root,"PawnIO-"+Guid.NewGuid().ToString("N")+".exe");
+        WriteNew(path,Fetch(DriverUrl,DriverHash));
+        try{
+            using(var p=Process.Start(new ProcessStartInfo(path){UseShellExecute=true})){
+                p.WaitForExit();
+                Need(p.ExitCode!=3010,"Restart Windows and open MiniGlow Setup again.");
+                Need(p.ExitCode==0 && File.Exists(Driver) && State("PawnIO")!="Not installed",
+                    "PawnIO driver was not registered. Reopen setup and check its status.");
+            }
+        }finally{DeleteFile(path);}
+    }
     static void Install(){
-        Need(Supported(),"This hardware profile is not supported.");
+        Need(Supported(),"Native Windows x64 and SMBIOS details are required.");
+        ConfirmProbe();
+        CheckLeftovers();
         byte[] payload=Payload();
         Step("Verifying the LpcIO module...");
-        byte[] module=Fetch(ModuleUrl,ModuleHash);
+        byte[] module=File.Exists(Module)?null:Fetch(ModuleUrl,ModuleHash);
         Directory.CreateDirectory(Root);
         ValidatePaths();
-        if(!File.Exists(Driver) || State("PawnIO")=="Not installed"){
-            Step("Opening official PawnIO setup. Follow its prompts.");
-            string path=Path.Combine(Root,"PawnIO-"+Guid.NewGuid().ToString("N")+".exe");
-            WriteNew(path,Fetch(DriverUrl,DriverHash));
-            try{
-                using(var p=Process.Start(new ProcessStartInfo(path){UseShellExecute=true})){
-                    p.WaitForExit();
-                    Need(p.ExitCode!=3010,"Restart Windows and open MiniGlow Setup again.");
-                    Need(p.ExitCode==0 && File.Exists(Driver),"PawnIO installation did not finish.");
-                }
-            }finally{DeleteFile(path);}
+        EnsurePawn();
+        using(var driver=new ServiceController("PawnIO")){
+            if(driver.Status==ServiceControllerStatus.Stopped)driver.Start();
+            driver.WaitForStatus(ServiceControllerStatus.Running,TimeSpan.FromSeconds(15));
         }
-        Step("Installing the automatic service...");
+        CleanStagedInstallers();
+        string backup=null;
+        Step("Preparing the hardware check...");
         bool created=false,wroteBinary=false,wroteModule=false;
         try{
             if(!File.Exists(Module)){WriteNew(Module,module);wroteModule=true;}
             Need(Hash(File.ReadAllBytes(Module))==ModuleHash,"Unexpected existing LpcIO.bin. Installation stopped.");
+            if(File.Exists(Binary) && !IsKnown(Binary,Hash(payload))){
+                CheckLeftovers();
+                string saved=Binary+"."+Guid.NewGuid().ToString("N")+".bak";
+                File.Move(Binary,saved);
+                backup=saved;
+            }
             if(!File.Exists(Binary)){WriteNew(Binary,payload);wroteBinary=true;}
             Need(Hash(File.ReadAllBytes(Binary))==Hash(payload),"Unexpected existing service file. Installation stopped.");
+            int revision=VerifyTimer();
+            Step("Timer verified. Installing the automatic service...");
             Registration(true);created=true;
+            SaveProfile(revision);
             using(var sc=new ServiceController(Name)){
                 sc.Start();
                 sc.WaitForStatus(ServiceControllerStatus.Running,TimeSpan.FromSeconds(15));
@@ -280,9 +439,11 @@ static class Setup {
         }catch{
             if(created)Unregister();
             if(wroteBinary)DeleteFile(Binary);
+            if(backup!=null)File.Move(backup,Binary);
             if(wroteModule)DeleteFile(Module);
             throw;
         }
+        if(backup!=null)DeleteFile(backup);
         Step("Running. You can close this window and keep the light on.");
     }
     static bool Elevated(){
@@ -340,6 +501,10 @@ static class Setup {
             }
             Need(Navigate(ConsoleKey.D9,count,ref sel)==-1,"Invalid number");
         }
+        Need(Options(Orphan,true)[0]=="Repair MiniGlow" && Options(Orphan,true)[1]=="Remove leftover MiniGlow files","Repair menu");
+        Need(Options("Not installed",true,true)[0]=="Uninstall broken PawnIO","Orphan driver");
+        Need(KnownMini("GPD","G1617-01") && KnownMini("GPD","G1617-02") && !KnownMini("Other","G1617-02"),"Hardware hints");
+        Need(!RecognizedBinary("unknown"),"Unknown file guard");
         Console.WriteLine("Service SHA-256: "+Hash(Payload()));
         return 0;
     }
@@ -350,7 +515,10 @@ static class Setup {
             try{
                 ValidatePaths();
                 bool installed=State(Name)!="Not installed";
+                if(action=="--cleanup-pawn"){CleanupPawn();return;}
+                if(action=="--cleanup-files"){RemoveLeftovers();return;}
                 Need(installed==(action!="--install"),"State changed. Reopen setup.");
+                if(action=="--on" && State("PawnIO")=="Not installed")EnsurePawn();
                 switch(action){
                     case "--install": Install();break;
                     case "--remove": Remove();break;
@@ -370,11 +538,16 @@ static class Setup {
         for(;;){
             string service=State(Name);
             bool installed=service!="Not installed", supported=Supported();
-            string[] options=Options(service,supported);
-            int choice=Choose(service,State("PawnIO"),supported,options);
+            if(!installed && (File.Exists(Binary)||File.Exists(Module)))service=Orphan;
+            bool broken=BrokenPawn();
+            string[] options=Options(service,supported,broken && CanRemovePawn());
+            int choice=Choose(service,broken?MissingDriver:State("PawnIO"),supported,options);
             if(choice==options.Length-1)return 0;
             string action=choice==0?(installed?"--remove":"--install"):(service=="Running"?"--off":"--on");
-            if(choice==0){
+            if(options[choice]=="Uninstall broken PawnIO")action="--cleanup-pawn";
+            if(options[choice]=="Remove leftover MiniGlow files")action="--cleanup-files";
+            if(action=="--cleanup-pawn")Step("PawnIO is shared. Close all hardware utilities before confirming.");
+            else if(choice==0 || action=="--cleanup-files"){
                 if(installed)Step("Uninstall restores the normal timeout. PawnIO stays installed.");
                 if(Ask(options[choice]+"? [Y/N]")!="Y")continue;
             }

@@ -1,4 +1,4 @@
-// MiniGlow for GPD G1617-02. See README for hardware assumptions.
+// MiniGlow for verified IT5570 timer layouts. See README for hardware assumptions.
 #define _WIN32_WINNT 0x0a00
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -6,8 +6,10 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <wchar.h>
+
+// Retain the original SCM name so existing installations are recognized.
 #define NAME "MiniGlow2025"
-#define BIOS "HARDWARE\\DESCRIPTION\\System\\BIOS"
 #define TIMER 0x03e1
 #define BRIGHT 0x03e2
 static const GUID displayId={0x6fe69556,0x704a,0x47a0,{0x8f,0x24,0xc2,0x8d,0x93,0x6f,0xda,0x47}};
@@ -36,21 +38,27 @@ static BOOL selectByte(int addr){
 static int readByte(int addr){
     return selectByte(addr)?call("ioctl_superio_inb",1,0x2f,0,1):-1;
 }
-static BOOL matches(const char *key,const char *field,const char *expected){
-    char v[256]={0}; DWORD size=sizeof(v);
-    if(RegGetValueA(HKEY_LOCAL_MACHINE,key,field,RRF_RT_REG_SZ,NULL,v,&size))return FALSE;
-    size_t n=strlen(v);
-    while(n && v[n-1]==' ')v[--n]=0;
-    return !strcmp(v,expected);
+// Setup stores a successful capability test under the service key. A changed
+// machine or firmware must be rechecked before accessing the EC at startup.
+#define PROFILE L"SYSTEM\\CurrentControlSet\\Services\\MiniGlow2025\\Parameters"
+static int revision=-1;
+static BOOL sameField(const wchar_t *field){
+    wchar_t current[256],saved[256];
+    DWORD a=sizeof(current),b=sizeof(saved);
+    return !RegGetValueW(HKEY_LOCAL_MACHINE,L"HARDWARE\\DESCRIPTION\\System\\BIOS",field,
+                         RRF_RT_REG_SZ,NULL,current,&a)
+        && !RegGetValueW(HKEY_LOCAL_MACHINE,PROFILE,field,RRF_RT_REG_SZ,NULL,saved,&b)
+        && current[0] && !wcscmp(current,saved);
 }
-static BOOL model(void){
-    return matches(BIOS,"SystemManufacturer","GPD") && matches(BIOS,"SystemProductName","G1617-02")
-        && matches(BIOS,"BIOSVersion","2.08") &&
-        matches("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0","ProcessorNameString",
-                "AMD Ryzen AI 9 HX 370 w/ Radeon 890M");
+static BOOL loadProfile(void){
+    DWORD value=0,size=sizeof(value);
+    if(RegGetValueW(HKEY_LOCAL_MACHINE,PROFILE,L"ECRevision",RRF_RT_REG_DWORD,NULL,&value,&size)
+       || value>=255 || !sameField(L"SystemManufacturer") || !sameField(L"SystemProductName")
+       || !sameField(L"BIOSVersion"))return FALSE;
+    revision=(int)value;
+    return TRUE;
 }
 static BOOL connectIO(void){
-    if(!model())return FALSE;
     HMODULE lib=LoadLibraryExW(L"C:\\Program Files\\PawnIO\\PawnIOLib.dll",NULL,
                                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if(!lib)return FALSE;
@@ -77,14 +85,57 @@ static int plan(enum Action action,int t,int b){
     if(action==RESTORE)return t<30?30:-1;
     return t<=15?30:-1;
 }
+// A probe only selects addresses and reads data. No EC data writes.
+// The IT5570 ID alone is insufficient: firmware assigns the RAM layout.
+static BOOL sample(int *timer,int *brightness,int *rev){
+    if(readByte(0x2000)!=0x55 || readByte(0x2001)!=0x70)return FALSE;
+    *rev=readByte(0x2002);
+    if(*rev<0 || *rev==255 || (revision>=0 && *rev!=revision))return FALSE;
+    *timer=readByte(TIMER);
+    *brightness=readByte(BRIGHT);
+    return plan(OBSERVE,*timer,*brightness)==-1;
+}
+static BOOL followsTimer(int second,int timer,int previous){
+    int target=second<30?30-second:0;
+    return timer>=0 && timer<=30 && timer<=previous && timer>=target-1 && timer<=target+1
+        && (second<31 || timer==0);
+}
+static int verifySample(int second,int previous,int *level){
+    if(WaitForSingleObject(bus,400)!=WAIT_OBJECT_0)return -12;
+    int t,b,rev;
+    BOOL ok=sample(&t,&b,&rev);
+    ReleaseMutex(bus);
+    if(!ok)return -13;
+    if(!b || (*level>=0 && *level!=b))return -14;
+    if(!followsTimer(second,t,previous))return -15;
+    *level=b;revision=rev;
+    return t;
+}
+#ifndef MINIGLOW_TEST
+static int probe(BOOL reset){
+    HANDLE instance=CreateMutexA(NULL,FALSE,"Global\\MiniGlowG161702");
+    if(!instance || WaitForSingleObject(instance,0)!=WAIT_OBJECT_0)return 10;
+    if(!connectIO())return 11;
+    int previous=30,level=-1;
+    ULONGLONG start=GetTickCount64();
+    for(int i=0;i<=(reset?0:32);++i){
+        ULONGLONG target=start+1000u*i,now=GetTickCount64();
+        if(now<target)Sleep((DWORD)(target-now));
+        previous=verifySample(i,previous,&level);
+        if(previous<0)return -previous;
+        if(GetTickCount64()>target+500)return 15;
+    }
+    return 0x10000 | (revision<<8) | level;
+}
+#endif
 static BOOL visible(void){return screen>0 && lid && !sleeping;}
 static int cycle(enum Action action){
     DWORD lock=WaitForSingleObject(bus,500);
     if(lock==WAIT_ABANDONED){ReleaseMutex(bus);return -1;}
     if(lock!=WAIT_OBJECT_0)return 0;
     int result=-1;
-    if(readByte(0x2000)!=0x55 || readByte(0x2001)!=0x70 || readByte(0x2002)!=2)goto done;
-    int b=readByte(BRIGHT), t=readByte(TIMER);
+    int b,t,rev;
+    if(revision<0 || !sample(&t,&b,&rev))goto done;
     int set=plan(action,t,b);
     if(set==-2)goto done;
     result=1;
@@ -154,7 +205,7 @@ static void WINAPI service(DWORD argc,LPSTR *argv){
     HPOWERNOTIFY d=NULL,l=NULL;
     HANDLE instance=CreateMutexA(NULL,FALSE,"Global\\MiniGlowG161702");
     if(!instance || WaitForSingleObject(instance,0)!=WAIT_OBJECT_0){err=ERROR_BUSY;goto finish;}
-    if(!wake||!quit||!connectIO()||cycle(OBSERVE)!=1)goto finish;
+    if(!wake||!quit||!loadProfile()||!connectIO()||cycle(OBSERVE)!=1)goto finish;
     report(SERVICE_RUNNING,0);
     d=RegisterPowerSettingNotification(scm,&displayId,DEVICE_NOTIFY_SERVICE_HANDLE);
     l=RegisterPowerSettingNotification(scm,&lidId,DEVICE_NOTIFY_SERVICE_HANDLE);
@@ -180,7 +231,13 @@ static int test(void){
     return 0;
 }
 #else
-int main(void){
+int main(int argc,char **argv){
+    if(argc==2 && (!strcmp(argv[1],"--probe") || !strcmp(argv[1],"--reset"))){
+        int result=probe(!strcmp(argv[1],"--reset"));
+        if(device && closeIO)closeIO(device);
+        return result;
+    }
+    if(argc!=1)return 1;
     SERVICE_TABLE_ENTRYA table[]={{NAME,service},{NULL,NULL}};
     return StartServiceCtrlDispatcherA(table)?0:1;
 }

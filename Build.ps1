@@ -14,7 +14,7 @@ try {
     $bytes=[IO.File]::ReadAllBytes("$PWD\build\MiniGlowService.exe")
     if([BitConverter]::ToUInt16($bytes,[BitConverter]::ToInt32($bytes,60)+92) -ne 2){throw 'Service must be windowless'}
     if([Text.Encoding]::ASCII.GetString($bytes) -match 'GetAsyncKeyState|GetKeyboardState|SetWindowsHookEx|RegisterHotKey|GetRawInputData'){throw 'Unexpected keyboard API'}
-    $base='MiniGlow-WinMini2025-v1.1.0-x64'
+    $base='MiniGlow-v1.2.0-x64'
     $exe="dist\$base.exe"
     $zip="dist\$base.zip"
     & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /platform:x64 /optimize+ /warnaserror+ /r:System.ServiceProcess.dll /win32manifest:src\Setup.manifest /resource:build\MiniGlowService.exe,MiniGlowService.exe "/out:$exe" src\Setup.cs
