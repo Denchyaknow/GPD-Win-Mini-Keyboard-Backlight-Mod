@@ -15,8 +15,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("MiniGlow Setup")]
 [assembly: AssemblyCompany("Dencho")]
 [assembly: AssemblyDescription("Made by Dencho")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 static class Setup {
     const string Name = "MiniGlow2025";
@@ -47,7 +47,7 @@ static class Setup {
         if(!Console.IsOutputRedirected) {Console.Title=Product; Console.Clear();}
         Rule('-');
         Line(Product,Cyan,true);
-        Line("Made by Dencho  /  v1.0.0",ConsoleColor.Gray,true);
+        Line("Made by Dencho  /  v1.1.0",ConsoleColor.Gray,true);
         Rule('-');
     }
     static string State(string id) {
@@ -71,34 +71,80 @@ static class Setup {
         Ink("  |",Dim);Ink("  "+label.PadRight(18)+" : ",ConsoleColor.Gray);
         Ink(value.PadRight(Width-23),good ? ConsoleColor.Green : ConsoleColor.Red); Ink("|\n",Dim);
     }
-    static void Panel(string service,string driver,bool supported) {
-        bool installed=service!="Not installed";
+    static string[] Options(string service,bool supported){
+        if(service=="Not installed")
+            return supported ? new[]{"Install MiniGlow","Exit"} : new[]{"Exit"};
+        return new[]{"Uninstall MiniGlow",service=="Running"?"Turn MiniGlow off":"Turn MiniGlow on","Exit"};
+    }
+    static int DefaultIndex(string[] options){return options.Length==3?1:0;}
+    static void MenuRows(string[] options,int selected){
+        for(int i=0;i<options.Length;i++){
+            bool active=i==selected;
+            string row=(active?" >  ":"    ")+(i+1)+"   "+options[i];
+            Ink("  |",Dim); Ink("  ",ConsoleColor.Gray);
+            if(active && !Console.IsOutputRedirected)Console.BackgroundColor=Cyan;
+            Ink(row.PadRight(Width-4),active?ConsoleColor.Black:ConsoleColor.White);
+            if(active && !Console.IsOutputRedirected)Console.ResetColor();
+            Ink("  |\n",Dim);
+        }
+    }
+    static int Panel(string service,string driver,bool supported,string[] options,int selected){
         Header();
         Line("STATUS",Cyan);
         Status("MiniGlow service",service,service=="Running");
         Status("PawnIO driver",driver,driver=="Running");
         Status("Hardware",supported?"Win Mini 2025 / HX 370 / BIOS 2.08":"Unsupported model or BIOS",supported);
         Rule('-');
-        if(installed){
-            Line("WHAT UNINSTALL DOES",Cyan);
-            Line("Removes MiniGlow and restores the normal light timeout.");
-            Line("PawnIO stays installed for other apps that may use it.");
-        }else if(supported){
-            Line("WHAT TO EXPECT",Cyan);
-            Line("Light on while the screen is awake. Dark with the lid");
-            Line("closed or display off. Your brightness key still works.");
-            Line("One silent service starts at boot. No keyboard monitoring.");
-            Line();
-            Line("Close other EC tools first. Setup needs internet access");
-            Line("and installs the PawnIO driver if it is missing.");
+        if(service=="Not installed"){
+            if(supported){
+                Line("Keeps the keyboard lit while the display is awake.");
+                Line("Close EC tools first. Setup may install PawnIO.");
+            }else Line("Requires GPD G1617-02 / HX 370 / BIOS 2.08.",ConsoleColor.Yellow);
         }else{
-            Line("INSTALL UNAVAILABLE",ConsoleColor.Yellow);
-            Line("Requires GPD G1617-02 / HX 370 / BIOS 2.08.");
+            Line(service=="Running"?"On  /  Light follows the screen and lid.":"Off  /  The normal keyboard timeout applies.");
+            Line("Your on/off choice survives restarts.");
         }
         Rule('-');
-        Line(installed?"[ U ]  Uninstall MiniGlow                 [ Q ]  Exit":
-             supported?"[ I ]  Install MiniGlow                   [ Q ]  Exit":"[ Q ]  Exit",Cyan,true);
+        int row=Console.IsOutputRedirected?0:Console.CursorTop;
+        MenuRows(options,selected);
         Rule('-');
+        Line(options.Length>1?"Press a number, or use Up / Down and press Enter.":"Press 1 or Enter to exit.",Cyan,true);
+        Rule('-');
+        return row;
+    }
+    // Keyboard input is confined to this foreground installer.
+    static int Navigate(ConsoleKey key,int count,ref int selected){
+        if(key==ConsoleKey.Escape)return count-1;
+        if(key==ConsoleKey.Enter)return selected;
+        if(key==ConsoleKey.UpArrow)selected=(selected+count-1)%count;
+        if(key==ConsoleKey.DownArrow)selected=(selected+1)%count;
+        int n=(int)key-(int)ConsoleKey.D1;
+        if(n<0 || n>=count)n=(int)key-(int)ConsoleKey.NumPad1;
+        return n>=0 && n<count?n:-1;
+    }
+    static int Choose(string state,string driver,bool supported,string[] options){
+        int selected=DefaultIndex(options);
+        int row=Panel(state,driver,supported,options,selected);
+        if(Console.IsInputRedirected){
+            int n;
+            return int.TryParse(Console.ReadLine(),out n) && n>0 && n<=options.Length?n-1:options.Length-1;
+        }
+        bool interactive=!Console.IsOutputRedirected;
+        int bottom=interactive?Console.CursorTop:0;
+        try{
+            if(interactive)Console.CursorVisible=false;
+            for(;;){
+                int prior=selected;
+                int result=Navigate(Console.ReadKey(true).Key,options.Length,ref selected);
+                if(result>=0)selected=result;
+                if(interactive && prior!=selected){
+                    Console.SetCursorPosition(0,row);
+                    MenuRows(options,selected);
+                    Console.SetCursorPosition(0,bottom);
+                }
+                if(result>=0)return result;
+            }
+        }finally{if(interactive)Console.CursorVisible=true;}
     }
     static string Ask(string prompt) {
         Ink("\n  "+prompt+"  >  ",Cyan);
@@ -243,48 +289,109 @@ static class Setup {
         using(var id=WindowsIdentity.GetCurrent())
             return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
     }
-    static int Run(string[] args){
-        bool preview=args.Length==1 && args[0]=="--preview";
-        if(preview){
-            Panel("Not installed","Running",true);
-            Panel("Running","Running",true);
-            Panel("Not installed","Not installed",false);
-            Console.WriteLine("Service SHA-256: "+Hash(Payload()));
-            return 0;
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    static extern bool ChangeServiceConfig(IntPtr service,uint type,uint start,uint error,
+        string path,string group,IntPtr tag,string dependencies,string user,string password,string display);
+    static void SetStartup(uint start){
+        IntPtr manager=OpenSCManager(null,null,1);
+        if(manager==IntPtr.Zero)throw new Win32Exception();
+        IntPtr service=IntPtr.Zero;
+        try{
+            service=OpenService(manager,Name,2);
+            if(service==IntPtr.Zero)throw new Win32Exception();
+            if(!ChangeServiceConfig(service,uint.MaxValue,start,uint.MaxValue,null,null,
+                IntPtr.Zero,null,null,null,null))throw new Win32Exception();
+        }finally{
+            if(service!=IntPtr.Zero)CloseServiceHandle(service);
+            CloseServiceHandle(manager);
         }
-        string service=State(Name);
-        bool installed=service!="Not installed";
-        bool supported=Supported();
-        string verb=installed?"Uninstall":"Install";
-        string action=installed?"--remove":"--install";
-        Panel(service,State("PawnIO"),supported);
-        if(args.Length==0){
-            string choice=Ask("Choose an option");
-            if(choice!=(installed?"U":"I") || (!installed&&!supported))return 0;
-            if(Ask(verb+" MiniGlow? [Y/N]")!="Y")return 0;
-            if(!Elevated()){
-                var info=new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,action);
-                info.UseShellExecute=true;
-                info.Verb="runas";
-                using(var child=Process.Start(info)){
-                    child.WaitForExit();
-                    return child.ExitCode;
-                }
+    }
+    static void Switch(bool on){
+        uint old=Convert.ToUInt32(Registry.GetValue(ServiceKey,"Start",3));
+        using(var sc=new ServiceController(Name)){
+            Need(sc.Status==(on?ServiceControllerStatus.Stopped:ServiceControllerStatus.Running),
+                 "Service state changed. Reopen the menu.");
+            SetStartup(on?2u:3u); // Automatic when on, manual when off.
+            try{
+                if(on)sc.Start();else sc.Stop();
+                ServiceControllerStatus target=on?ServiceControllerStatus.Running:ServiceControllerStatus.Stopped;
+                sc.WaitForStatus(target,TimeSpan.FromSeconds(15));
+                if(on)Thread.Sleep(900);
+                sc.Refresh();
+                Need(sc.Status==target,"Service changed state unexpectedly.");
+            }catch{SetStartup(old);throw;}
+        }
+    }
+    static int Preview(){
+        string[] states={"Not installed","Running","Stopped","Not installed"};
+        for(int i=0;i<states.Length;i++){
+            bool ok=i!=3;
+            string[] options=Options(states[i],ok);
+            Panel(states[i],ok?"Running":"Not installed",ok,options,DefaultIndex(options));
+            int count=options.Length,sel=0;
+            Need(Navigate(ConsoleKey.UpArrow,count,ref sel)==-1 && sel==count-1,"Up wrap");
+            Need(Navigate(ConsoleKey.DownArrow,count,ref sel)==-1 && sel==0,"Down wrap");
+            Need(Navigate(ConsoleKey.Escape,count,ref sel)==count-1,"Escape");
+            for(int j=0;j<count;j++){
+                Need(Navigate((ConsoleKey)((int)ConsoleKey.D1+j),count,ref sel)==j,"Number");
+                Need(Navigate((ConsoleKey)((int)ConsoleKey.NumPad1+j),count,ref sel)==j,"Numpad");
+                Need(Navigate(ConsoleKey.Enter,count,ref sel)==j,"Enter");
+                Navigate(ConsoleKey.DownArrow,count,ref sel);
             }
+            Need(Navigate(ConsoleKey.D9,count,ref sel)==-1,"Invalid number");
         }
-        else Need(args.Length==1 && args[0]==action,"State changed. Reopen setup.");
+        Console.WriteLine("Service SHA-256: "+Hash(Payload()));
+        return 0;
+    }
+    static void Apply(string action){
         Need(Elevated(),"Administrator approval is required.");
         using(var gate=new Mutex(false,@"Global\MiniGlow2025.Setup")){
             Need(gate.WaitOne(0),"Another setup is already running.");
             try{
                 ValidatePaths();
-                Need(installed==(State(Name)!="Not installed"),"State changed. Reopen setup.");
-                Console.WriteLine();
-                if(installed)Remove();else Install();
+                bool installed=State(Name)!="Not installed";
+                Need(installed==(action!="--install"),"State changed. Reopen setup.");
+                switch(action){
+                    case "--install": Install();break;
+                    case "--remove": Remove();break;
+                    case "--on": Switch(true);break;
+                    case "--off": Switch(false);break;
+                    default:throw new ArgumentException("Unknown setup action.");
+                }
             }finally{gate.ReleaseMutex();}
         }
-        Ask("Press Enter to close");
-        return 0;
+    }
+    static int Run(string[] args){
+        if(args.Length==1 && args[0]=="--preview")return Preview();
+        if(args.Length!=0){
+            Need(args.Length==1,"Invalid arguments.");
+            Apply(args[0]);return 0;
+        }
+        for(;;){
+            string service=State(Name);
+            bool installed=service!="Not installed", supported=Supported();
+            string[] options=Options(service,supported);
+            int choice=Choose(service,State("PawnIO"),supported,options);
+            if(choice==options.Length-1)return 0;
+            string action=choice==0?(installed?"--remove":"--install"):(service=="Running"?"--off":"--on");
+            if(choice==0){
+                if(installed)Step("Uninstall restores the normal timeout. PawnIO stays installed.");
+                if(Ask(options[choice]+"? [Y/N]")!="Y")continue;
+            }
+            if(Elevated())Apply(action);
+            else{
+                var info=new ProcessStartInfo(Assembly.GetExecutingAssembly().Location,action);
+                info.UseShellExecute=true;
+                info.Verb="runas";
+                try{
+                    using(var child=Process.Start(info)){
+                        child.WaitForExit();
+                        if(child.ExitCode!=0 && Console.IsInputRedirected)return child.ExitCode;
+                    }
+                }catch(Win32Exception e){if(e.NativeErrorCode!=1223)throw;}
+            }
+            if(Console.IsInputRedirected)return 0;
+        }
     }
     public static int Main(string[] args){
         try{return Run(args);}

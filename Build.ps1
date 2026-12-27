@@ -14,7 +14,7 @@ try {
     $bytes=[IO.File]::ReadAllBytes("$PWD\build\MiniGlowService.exe")
     if([BitConverter]::ToUInt16($bytes,[BitConverter]::ToInt32($bytes,60)+92) -ne 2){throw 'Service must be windowless'}
     if([Text.Encoding]::ASCII.GetString($bytes) -match 'GetAsyncKeyState|GetKeyboardState|SetWindowsHookEx|RegisterHotKey|GetRawInputData'){throw 'Unexpected keyboard API'}
-    $base='MiniGlow-WinMini2025-v1.0.0-x64'
+    $base='MiniGlow-WinMini2025-v1.1.0-x64'
     $exe="dist\$base.exe"
     $zip="dist\$base.zip"
     & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /platform:x64 /optimize+ /warnaserror+ /r:System.ServiceProcess.dll /win32manifest:src\Setup.manifest /resource:build\MiniGlowService.exe,MiniGlowService.exe "/out:$exe" src\Setup.cs
@@ -22,7 +22,10 @@ try {
     $preview=& ".\$exe" --preview
     $hash=(Get-FileHash build\MiniGlowService.exe).Hash
     if($LASTEXITCODE -or $preview -notcontains "Service SHA-256: $hash"){throw 'Embedded service differs'}
-    if(($preview -match '\[ U \]').Count -ne 1 -or ($preview -match '\[ I \]').Count -ne 1){throw 'Installer panel check failed'}
+    foreach($item in '1   Install MiniGlow','2   Exit','2   Turn MiniGlow on','2   Turn MiniGlow off'){
+        if(($preview -match $item).Count -ne 1){throw "Missing menu choice: $item"}
+    }
+    if(($preview -match '3   Exit').Count -ne 2){throw 'Installed menu check failed'}
     if(($preview | Where-Object {$_.StartsWith('  |') -and $_.Length -ne 68})){throw 'Panel alignment failed'}
     Compress-Archive -LiteralPath $exe,README.md,Example.png -DestinationPath $zip -Force
     $sums=foreach($asset in $exe,$zip){
